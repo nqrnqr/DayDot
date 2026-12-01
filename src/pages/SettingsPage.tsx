@@ -157,8 +157,36 @@ export function SettingsPage({
     const summary = `${payload.events.length} 个事件 / ${payload.records.length} 条记录`;
 
     // Android Capacitor WebView silently ignores <a download="blob:...">,
-    // so prefer native Web Share (file) and fall back to clipboard copy.
+    // so prefer our native MediaStore.Downloads bridge, then fall back to Web Share / clipboard.
     if (nativeAndroid) {
+      const nativeBridge = (
+        window as unknown as {
+          DayDotNative?: {
+            saveBackupFile?: (name: string, content: string) => string;
+          };
+        }
+      ).DayDotNative;
+
+      if (nativeBridge?.saveBackupFile) {
+        try {
+          const rawRes = nativeBridge.saveBackupFile(fileName, jsonText);
+          const res = JSON.parse(rawRes) as {
+            ok?: boolean;
+            path?: string;
+            error?: string;
+          };
+          if (res.ok) {
+            onNotify(`已保存到 ${res.path || `Download/${fileName}`}`);
+            return;
+          }
+          onNotify(`导出失败：${res.error || '写入文件失败'}`);
+          return;
+        } catch (err) {
+          onNotify(err instanceof Error ? err.message : '原生导出失败');
+          return;
+        }
+      }
+
       try {
         const file = new File([jsonText], fileName, { type: 'application/json' });
         if (
@@ -182,7 +210,7 @@ export function SettingsPage({
 
       const copied = await copyTextFallback(jsonText);
       if (copied) {
-        onNotify(`已复制备份 JSON 到剪贴板（${summary}），可粘贴保存为 .json`);
+        onNotify(`已复制备份 JSON 到剪贴板（${summary}），更新 APK 后可直接存到下载目录`);
       } else {
         onNotify('手机端无法直接写入文件，请在电脑浏览器导出或使用云同步');
       }

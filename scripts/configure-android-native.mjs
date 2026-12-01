@@ -27,9 +27,16 @@ if (!fs.existsSync(mainActivityPath)) {
 
 const mainActivitySource = `package top.daydot.app;
 
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.view.View;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
@@ -41,6 +48,11 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
 
@@ -145,6 +157,92 @@ public class MainActivity extends BridgeActivity {
                     wv.loadUrl(bridge.getAppUrl() + "/?_ota=" + System.currentTimeMillis());
                 }
             });
+        }
+
+        @JavascriptInterface
+        public String saveBackupFile(final String fileName, final String content) {
+            try {
+                String safeName = (fileName == null || fileName.trim().isEmpty())
+                    ? "daydot-backup.json"
+                    : fileName.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
+                byte[] bytes = (content == null ? "" : content).getBytes(StandardCharsets.UTF_8);
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentResolver resolver = getContentResolver();
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.MediaColumns.MIME_TYPE, "application/json");
+                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+                    Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) {
+                        throw new IllegalStateException("无法在下载目录创建文件");
+                    }
+
+                    try (OutputStream out = resolver.openOutputStream(uri)) {
+                        if (out == null) {
+                            throw new IllegalStateException("无法打开文件输出流");
+                        }
+                        out.write(bytes);
+                        out.flush();
+                    } catch (Exception writeErr) {
+                        resolver.delete(uri, null, null);
+                        throw writeErr;
+                    }
+
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                    resolver.update(uri, done, null, null);
+
+                    String actualName = safeName;
+                    try (Cursor cursor = resolver.query(
+                        uri,
+                        new String[] { MediaStore.MediaColumns.DISPLAY_NAME },
+                        null,
+                        null,
+                        null
+                    )) {
+                        if (cursor != null && cursor.moveToFirst()) {
+                            String queried = cursor.getString(0);
+                            if (queried != null && !queried.isEmpty()) {
+                                actualName = queried;
+                            }
+                        }
+                    }
+
+                    return new JSONObject()
+                        .put("ok", true)
+                        .put("path", "Download/" + actualName)
+                        .toString();
+                } else {
+                    File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                    if (dir == null) {
+                        dir = getFilesDir();
+                    }
+                    if (!dir.exists()) {
+                        dir.mkdirs();
+                    }
+                    File target = new File(dir, safeName);
+                    try (FileOutputStream out = new FileOutputStream(target)) {
+                        out.write(bytes);
+                        out.flush();
+                    }
+                    return new JSONObject()
+                        .put("ok", true)
+                        .put("path", target.getAbsolutePath())
+                        .toString();
+                }
+            } catch (Exception e) {
+                try {
+                    return new JSONObject()
+                        .put("ok", false)
+                        .put("error", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName())
+                        .toString();
+                } catch (Exception ignored) {
+                    return "{\\"ok\\":false,\\"error\\":\\"export_failed\\"}";
+                }
+            }
         }
     }
 }

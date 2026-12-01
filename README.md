@@ -4,6 +4,7 @@
 
 - **在线体验（PWA）**：https://nqrnqr.github.io/DayDot/
 - **公开仓库**：https://github.com/nqrnqr/DayDot
+- **设计思考与架构决策**：[docs/DESIGN.md](docs/DESIGN.md)
 
 ---
 

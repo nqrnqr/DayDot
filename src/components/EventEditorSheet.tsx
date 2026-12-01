@@ -498,6 +498,25 @@ export function EventEditorSheet({
                 className="min-w-0 flex-1 rounded-xl border border-transparent bg-[var(--bg-input)] px-2.5 py-1.5 text-sm font-semibold text-[var(--fg-primary)] focus:border-[var(--border-color)] focus:bg-[var(--bg-surface)] focus:outline-none"
               />
 
+              {field.type === 'number' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateField(field.id, (f) => {
+                      const nf = f as NumberFieldDef;
+                      return { ...nf, trackSets: !nf.trackSets };
+                    })
+                  }
+                  className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                    field.trackSets
+                      ? 'bg-[var(--pill-active-bg)] text-[var(--pill-active-fg)]'
+                      : 'bg-[var(--bg-subtle)] text-[var(--fg-muted)]'
+                  }`}
+                >
+                  按组
+                </button>
+              )}
+
               {field.type === 'select' && (
                 <button
                   type="button"
@@ -507,7 +526,7 @@ export function EventEditorSheet({
                       multiple: !(f as SelectFieldDef).multiple,
                     }))
                   }
-                  className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                  className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                     field.multiple
                       ? 'bg-[var(--pill-active-bg)] text-[var(--pill-active-fg)]'
                       : 'bg-[var(--bg-subtle)] text-[var(--fg-muted)]'
@@ -543,7 +562,11 @@ export function EventEditorSheet({
 
             {field.type === 'number' && (
               <div className="space-y-2.5 pt-1">
-                <div className="grid grid-cols-2 gap-2.5">
+                <div
+                  className={`grid gap-2.5 ${
+                    field.trackSets ? 'grid-cols-3' : 'grid-cols-2'
+                  }`}
+                >
                   <div>
                     <label className="mb-1 block text-[11px] font-medium text-[var(--fg-muted)]">
                       单位
@@ -563,7 +586,7 @@ export function EventEditorSheet({
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] font-medium text-[var(--fg-muted)]">
-                      默认值
+                      {field.trackSets ? '每组默认' : '默认值'}
                     </label>
                     <input
                       type="number"
@@ -576,15 +599,42 @@ export function EventEditorSheet({
                             e.target.value === '' ? undefined : Number(e.target.value),
                         }))
                       }
-                      placeholder="20"
+                      placeholder={field.trackSets ? '8' : '20'}
                       className="no-number-spinner w-full rounded-xl border border-transparent bg-[var(--bg-input)] px-3 py-2 text-xs font-medium text-[var(--fg-primary)] tabular-nums focus:border-[var(--border-color)] focus:bg-[var(--bg-surface)] focus:outline-none"
                     />
                   </div>
+                  {field.trackSets && (
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--fg-muted)]">
+                        默认组数
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        step={1}
+                        value={field.defaultSets ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const parsed = Number(raw);
+                          updateField(field.id, (f) => ({
+                            ...(f as NumberFieldDef),
+                            defaultSets:
+                              raw === '' || Number.isNaN(parsed) || parsed < 1
+                                ? undefined
+                                : Math.min(20, Math.round(parsed)),
+                          }));
+                        }}
+                        placeholder="留空不预填"
+                        className="no-number-spinner w-full rounded-xl border border-transparent bg-[var(--bg-input)] px-3 py-2 text-xs font-medium text-[var(--fg-primary)] tabular-nums placeholder:font-normal placeholder:text-[var(--fg-muted)] focus:border-[var(--border-color)] focus:bg-[var(--bg-surface)] focus:outline-none"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div>
                   <label className="mb-1 block text-[11px] font-medium text-[var(--fg-muted)]">
-                    快捷档位
+                    {field.trackSets ? '每组快捷档位' : '快捷档位'}
                   </label>
                   <input
                     type="text"
@@ -599,7 +649,7 @@ export function EventEditorSheet({
                         quickSteps: nums,
                       }));
                     }}
-                    placeholder="15, 20, 25, 30"
+                    placeholder={field.trackSets ? '6, 8, 10, 12' : '15, 20, 25, 30'}
                     className="w-full rounded-xl border border-transparent bg-[var(--bg-input)] px-3 py-2 text-xs font-medium text-[var(--fg-primary)] tabular-nums focus:border-[var(--border-color)] focus:bg-[var(--bg-surface)] focus:outline-none"
                   />
                 </div>

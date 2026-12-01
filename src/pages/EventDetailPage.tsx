@@ -5,7 +5,12 @@ import {
   Pencil,
   Plus,
 } from 'lucide-react';
-import type { EventItem, EventRecord, SelectFieldDef } from '../types/models';
+import type {
+  EventItem,
+  EventRecord,
+  NumberFieldDef,
+  SelectFieldDef,
+} from '../types/models';
 import { getColorToken } from '../constants/theme';
 import {
   buildMonthGrid,
@@ -18,15 +23,15 @@ import {
   toDateKey,
 } from '../utils/date';
 import {
+  computeNumericFieldPeriodStats,
   computePeriodStats,
   computeSelectFieldStats,
-  extractNumericValue,
   formatCleanNumber,
-  getPrimaryNumberField,
   type StatsPeriod,
 } from '../utils/stats';
 import { AnnualHeatmap } from '../components/AnnualHeatmap';
 import { BarChartCard } from '../components/BarChartCard';
+import { NumericFieldStatsCard } from '../components/NumericFieldStatsCard';
 import { RecordValueChips } from '../components/RecordValueChips';
 
 interface EventDetailPageProps {
@@ -49,7 +54,6 @@ export function EventDetailPage({
   onEditRecord,
 }: EventDetailPageProps) {
   const color = getColorToken(event.color, isDark);
-  const primaryNumberField = useMemo(() => getPrimaryNumberField(event), [event]);
 
   const [tab, setTab] = useState<'records' | 'stats'>('records');
   const [timeDisplayMode, setTimeDisplayMode] = useState<'clock' | 'interval'>(() => {
@@ -84,9 +88,6 @@ export function EventDetailPage({
   // Stats Tab state
   const [period, setPeriod] = useState<StatsPeriod>('month');
   const [statsAnchor, setStatsAnchor] = useState(() => new Date());
-  const [metricMode, setMetricMode] = useState<'count' | 'value'>(() =>
-    primaryNumberField ? 'value' : 'count',
-  );
 
   // Touch swipe tracking for calendar & stats period navigation
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -192,24 +193,23 @@ export function EventDetailPage({
     return grouped;
   }, [sortedRecords, selectedDateKey]);
 
-  const effectiveMetricMode: 'count' | 'value' =
-    primaryNumberField && metricMode === 'value' ? 'value' : 'count';
-
   const stats = useMemo(
-    () => computePeriodStats(sortedRecords, period, statsAnchor, primaryNumberField),
-    [sortedRecords, period, statsAnchor, primaryNumberField],
+    () => computePeriodStats(sortedRecords, period, statsAnchor),
+    [sortedRecords, period, statsAnchor],
   );
 
-  const numericInsights = useMemo(() => {
-    if (!primaryNumberField || stats.filteredRecords.length === 0) return null;
-    const vals = stats.filteredRecords.map((r) =>
-      extractNumericValue(r, primaryNumberField.id),
-    );
-    const sum = vals.reduce((a, b) => a + b, 0);
-    const max = Math.max(...vals);
-    const avg = sum / vals.length;
-    return { sum, max, avg };
-  }, [primaryNumberField, stats.filteredRecords]);
+  const numberFields = useMemo(
+    () => event.fields.filter((f): f is NumberFieldDef => f.type === 'number'),
+    [event.fields],
+  );
+
+  const numberFieldStatsList = useMemo(
+    () =>
+      numberFields.map((nf) =>
+        computeNumericFieldPeriodStats(sortedRecords, period, statsAnchor, nf),
+      ),
+    [numberFields, sortedRecords, period, statsAnchor],
+  );
 
   const selectFields = useMemo(
     () => event.fields.filter((f): f is SelectFieldDef => f.type === 'select'),
@@ -240,12 +240,6 @@ export function EventDetailPage({
       onAddRecord(event);
     }
   };
-
-  const hasSideInsights =
-    Boolean(primaryNumberField && numericInsights) ||
-    selectFields.some((sf) =>
-      computeSelectFieldStats(stats.filteredRecords, sf).some((o) => o.count > 0),
-    );
 
   return (
     <div className="flex min-h-dvh flex-col bg-[var(--bg-canvas)] pb-24 lg:pb-12">
@@ -643,7 +637,7 @@ export function EventDetailPage({
       {tab === 'stats' && (
         <main className="px-4 pt-1 pb-6 lg:px-8 lg:pt-2">
           <div className="mx-auto w-full max-w-[1160px] space-y-3.5 lg:space-y-5">
-            {/* Period Controls Toolbar */}
+            {/* Clean Period Controls Toolbar (consistent across all events, zero global metric clutter) */}
             <div className="space-y-3 lg:flex lg:items-center lg:justify-between lg:gap-4 lg:space-y-0 lg:rounded-[20px] lg:bg-[var(--bg-surface)] lg:px-4 lg:py-2.5">
               <div className="grid grid-cols-4 rounded-xl bg-[var(--bg-subtle)] p-1 lg:w-[240px]">
                 {(
@@ -669,79 +663,66 @@ export function EventDetailPage({
                 ))}
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 px-1 lg:flex-1 lg:justify-end lg:px-0">
+              <div className="relative flex min-h-8 items-center justify-center lg:gap-2">
                 {period !== 'all' ? (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => shiftStatsPeriod(-1)}
-                      aria-label="上一周期"
-                      className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--fg-secondary)] hover:bg-[var(--bg-subtle-hover)]"
-                    >
-                      <ChevronLeft className="h-4 w-4" />
-                    </button>
-                    <span className="text-sm font-semibold text-[var(--fg-primary)]">
-                      {stats.rangeLabel}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => shiftStatsPeriod(1)}
-                      aria-label="下一周期"
-                      className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--fg-secondary)] hover:bg-[var(--bg-subtle-hover)]"
-                    >
-                      <ChevronRight className="h-4 w-4" />
-                    </button>
+                  <>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => shiftStatsPeriod(-1)}
+                        aria-label="上一周期"
+                        className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--fg-secondary)] hover:bg-[var(--bg-subtle-hover)]"
+                      >
+                        <ChevronLeft className="h-4 w-4" />
+                      </button>
+                      <span className="text-sm font-medium text-[var(--fg-muted)] tabular-nums lg:text-[var(--fg-primary)]">
+                        {stats.rangeLabel}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => shiftStatsPeriod(1)}
+                        aria-label="下一周期"
+                        className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--fg-secondary)] hover:bg-[var(--bg-subtle-hover)]"
+                      >
+                        <ChevronRight className="h-4 w-4" />
+                      </button>
+                    </div>
                     {!isCurrentStatsPeriod && (
                       <button
                         type="button"
                         onClick={() => setStatsAnchor(new Date())}
                         aria-label={resetPeriodLabel}
                         title={resetPeriodLabel}
-                        className="ml-0.5 flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold transition active:scale-90"
+                        className="absolute right-0 flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold transition active:scale-90 lg:static"
                         style={{ backgroundColor: color.soft, color: color.ink }}
                       >
                         今
                       </button>
                     )}
-                  </div>
+                  </>
                 ) : (
-                  <span className="text-sm font-semibold text-[var(--fg-primary)]">
+                  <span className="text-sm font-medium text-[var(--fg-muted)] lg:text-[var(--fg-primary)]">
                     全部历史统计
                   </span>
-                )}
-
-                {primaryNumberField && (
-                  <div className="inline-flex rounded-full bg-[var(--bg-subtle)] p-0.5 text-[11px] font-semibold">
-                    <button
-                      type="button"
-                      onClick={() => setMetricMode('value')}
-                      className="rounded-full px-2.5 py-1 transition"
-                      style={
-                        effectiveMetricMode === 'value'
-                          ? { backgroundColor: color.solid, color: '#FFFFFF' }
-                          : { color: 'var(--fg-secondary)' }
-                      }
-                    >
-                      {primaryNumberField.name}({primaryNumberField.unit})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMetricMode('count')}
-                      className="rounded-full px-2.5 py-1 transition"
-                      style={
-                        effectiveMetricMode === 'count'
-                          ? { backgroundColor: color.solid, color: '#FFFFFF' }
-                          : { color: 'var(--fg-secondary)' }
-                      }
-                    >
-                      次数
-                    </button>
-                  </div>
                 )}
               </div>
             </div>
 
-            {/* KPI Grid: 2x2 on mobile, 4-col row on desktop */}
+            {/* Layer 1: Event Base Frequency Stats (1. Count BarChart -> 2. 4 KPIs -> 3. Annual Heatmap) */}
+            <div
+              onTouchStart={handleTouchStart}
+              onTouchEnd={handleTouchEnd(
+                () => {
+                  if (period !== 'all') shiftStatsPeriod(-1);
+                },
+                () => {
+                  if (period !== 'all') shiftStatsPeriod(1);
+                },
+              )}
+            >
+              <BarChartCard bars={stats.bars} color={color} />
+            </div>
+
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
               <div className="daydot-card rounded-[20px] bg-[var(--bg-surface)] p-4 lg:p-5">
                 <div className="flex items-baseline gap-1">
@@ -770,7 +751,7 @@ export function EventDetailPage({
                   </span>
                   <span className="text-xs text-[var(--fg-muted)]">次</span>
                 </div>
-                <p className="mt-1 text-xs text-[var(--fg-muted)]">每日平均</p>
+                <p className="mt-1 text-xs text-[var(--fg-muted)]">日均次数</p>
               </div>
 
               <div className="daydot-card rounded-[20px] bg-[var(--bg-surface)] p-4 lg:p-5">
@@ -788,126 +769,10 @@ export function EventDetailPage({
               </div>
             </div>
 
-            {/* Chart + Numeric/Select Insights Grid */}
-            <div
-              className={`space-y-3.5 lg:grid lg:items-start lg:gap-4 lg:space-y-0 ${
-                hasSideInsights ? 'lg:grid-cols-12' : 'lg:grid-cols-1'
-              }`}
-            >
-              <div
-                className={hasSideInsights ? 'lg:col-span-7 xl:col-span-8' : ''}
-                onTouchStart={handleTouchStart}
-                onTouchEnd={handleTouchEnd(
-                  () => {
-                    if (period !== 'all') shiftStatsPeriod(-1);
-                  },
-                  () => {
-                    if (period !== 'all') shiftStatsPeriod(1);
-                  },
-                )}
-              >
-                <BarChartCard
-                  bars={stats.bars}
-                  color={color}
-                  mode={effectiveMetricMode}
-                  unit={primaryNumberField?.unit || '次'}
-                />
-              </div>
-
-              {hasSideInsights && (
-                <div className="space-y-3.5 lg:col-span-5 lg:space-y-4 xl:col-span-4">
-                  {primaryNumberField && numericInsights && (
-                    <div className="daydot-card rounded-[22px] bg-[var(--bg-surface)] p-4 lg:p-5">
-                      <h3 className="mb-3 text-[15px] font-medium text-[var(--fg-primary)]">
-                        {primaryNumberField.name}统计（{primaryNumberField.unit}）
-                      </h3>
-                      <div className="grid grid-cols-3 gap-2.5 text-center">
-                        <div
-                          className="rounded-2xl py-3"
-                          style={{ backgroundColor: color.soft }}
-                        >
-                          <div
-                            className="text-lg font-medium tabular-nums"
-                            style={{ color: color.ink }}
-                          >
-                            {formatCleanNumber(numericInsights.sum)}
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-[var(--fg-muted)]">
-                            累计总量
-                          </div>
-                        </div>
-                        <div className="rounded-2xl bg-[var(--bg-canvas)] py-3">
-                          <div className="text-lg font-medium text-[var(--fg-primary)] tabular-nums">
-                            {formatCleanNumber(numericInsights.avg)}
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-[var(--fg-muted)]">
-                            单次平均
-                          </div>
-                        </div>
-                        <div className="rounded-2xl bg-[var(--bg-canvas)] py-3">
-                          <div className="text-lg font-medium text-[var(--fg-primary)] tabular-nums">
-                            {formatCleanNumber(numericInsights.max)}
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-[var(--fg-muted)]">
-                            单次最高
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {selectFields.map((sf) => {
-                    const optionStats = computeSelectFieldStats(
-                      stats.filteredRecords,
-                      sf,
-                    );
-                    const hasAny = optionStats.some((o) => o.count > 0);
-                    if (!hasAny) return null;
-                    return (
-                      <div
-                        key={sf.id}
-                        className="daydot-card rounded-[22px] bg-[var(--bg-surface)] p-4 lg:p-5"
-                      >
-                        <h3 className="mb-3 text-[15px] font-medium text-[var(--fg-primary)]">
-                          {sf.name}分布
-                        </h3>
-                        <div className="space-y-2.5">
-                          {optionStats.map((opt) => (
-                            <div key={opt.optionId} className="space-y-1">
-                              <div className="flex items-center justify-between text-xs">
-                                <span className="font-medium text-[var(--fg-secondary)]">
-                                  {opt.label}
-                                </span>
-                                <span className="font-medium text-[var(--fg-muted)] tabular-nums">
-                                  {opt.count} 次 ({Math.round(opt.ratio * 100)}%)
-                                </span>
-                              </div>
-                              <div className="h-2 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                                <div
-                                  className="h-full rounded-full transition-all duration-300"
-                                  style={{
-                                    width: `${Math.max(opt.count > 0 ? 4 : 0, opt.ratio * 100)}%`,
-                                    backgroundColor: opt.color || color.solid,
-                                  }}
-                                />
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Full-Width Annual Heatmap */}
             <AnnualHeatmap
               records={sortedRecords}
               year={statsAnchor.getFullYear()}
               color={color}
-              metricField={primaryNumberField}
-              metricMode={effectiveMetricMode}
               onSelectDate={(dateKey) => {
                 setSelectedDateKey(dateKey);
                 const d = new Date(`${dateKey}T00:00:00`);
@@ -916,6 +781,73 @@ export function EventDetailPage({
                 setTab('records');
               }}
             />
+
+            {/* Layer 2: Independent Per-Field Analytics Cards (ordered by field definition) */}
+            {numberFieldStatsList.length > 0 && (
+              <div
+                className={`grid gap-3.5 lg:gap-4 ${
+                  numberFieldStatsList.length > 1 ? 'lg:grid-cols-2' : 'grid-cols-1'
+                }`}
+              >
+                {numberFieldStatsList.map((nfStats) => (
+                  <NumericFieldStatsCard
+                    key={nfStats.field.id}
+                    stats={nfStats}
+                    color={color}
+                  />
+                ))}
+              </div>
+            )}
+
+            {selectFields.length > 0 && (
+              <div
+                className={`grid gap-3.5 lg:gap-4 ${
+                  selectFields.length > 1 ? 'lg:grid-cols-2' : 'grid-cols-1'
+                }`}
+              >
+                {selectFields.map((sf) => {
+                  const optionStats = computeSelectFieldStats(
+                    stats.filteredRecords,
+                    sf,
+                  );
+                  const hasAny = optionStats.some((o) => o.count > 0);
+                  if (!hasAny) return null;
+                  return (
+                    <div
+                      key={sf.id}
+                      className="daydot-card rounded-[22px] bg-[var(--bg-surface)] p-4 lg:p-5"
+                    >
+                      <h3 className="mb-3 text-[15px] font-medium text-[var(--fg-primary)]">
+                        {sf.name}分布
+                      </h3>
+                      <div className="space-y-2.5">
+                        {optionStats.map((opt) => (
+                          <div key={opt.optionId} className="space-y-1">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="font-medium text-[var(--fg-secondary)]">
+                                {opt.label}
+                              </span>
+                              <span className="font-medium text-[var(--fg-muted)] tabular-nums">
+                                {opt.count} 次 ({Math.round(opt.ratio * 100)}%)
+                              </span>
+                            </div>
+                            <div className="h-2 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                              <div
+                                className="h-full rounded-full transition-all duration-300"
+                                style={{
+                                  width: `${Math.max(opt.count > 0 ? 4 : 0, opt.ratio * 100)}%`,
+                                  backgroundColor: opt.color || color.solid,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </main>
       )}

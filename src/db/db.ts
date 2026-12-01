@@ -1,5 +1,11 @@
 import Dexie, { type Table } from 'dexie';
-import type { BackupPayload, EventItem, EventRecord, Group } from '../types/models';
+import type {
+  BackupPayload,
+  EventItem,
+  EventRecord,
+  FieldValue,
+  Group,
+} from '../types/models';
 
 export class DayDotDB extends Dexie {
   groups!: Table<Group, string>;
@@ -119,8 +125,10 @@ export async function seedDemoData(markModified = true): Promise<void> {
           type: 'number',
           unit: '个',
           required: true,
-          defaultValue: 20,
-          quickSteps: [15, 20, 25, 30],
+          defaultValue: 8,
+          defaultSets: 3,
+          trackSets: true,
+          quickSteps: [6, 8, 10, 12],
         },
         {
           id: 'fld_pullup_grip',
@@ -234,8 +242,8 @@ export async function seedDemoData(markModified = true): Promise<void> {
       id: 'rec_p1',
       eventId: 'evt_pullup',
       timestamp: makeTs(0, 10, 20),
-      values: { fld_pullup_reps: 20, fld_pullup_grip: 'opt_std' },
-      note: '分 4 组完成，状态不错',
+      values: { fld_pullup_reps: [8, 8, 8], fld_pullup_grip: 'opt_std' },
+      note: '状态不错，节奏很稳',
       createdAt: now,
       updatedAt: now,
       deletedAt: null,
@@ -244,7 +252,7 @@ export async function seedDemoData(markModified = true): Promise<void> {
       id: 'rec_p2',
       eventId: 'evt_pullup',
       timestamp: makeTs(2, 18, 15),
-      values: { fld_pullup_reps: 25, fld_pullup_grip: 'opt_wide' },
+      values: { fld_pullup_reps: [10, 8, 7], fld_pullup_grip: 'opt_wide' },
       note: '宽握最后一组力竭',
       createdAt: now,
       updatedAt: now,
@@ -444,11 +452,24 @@ export async function clearAllData(): Promise<void> {
   notifyLocalMutation();
 }
 
-export function buildDefaultValues(event: EventItem): Record<string, number | string | string[]> {
-  const values: Record<string, number | string | string[]> = {};
+export function buildDefaultValues(event: EventItem): Record<string, FieldValue> {
+  const values: Record<string, FieldValue> = {};
   for (const field of event.fields) {
-    if (field.type === 'number' && field.defaultValue !== undefined) {
-      values[field.id] = field.defaultValue;
+    if (field.type === 'number') {
+      if (field.trackSets) {
+        if (
+          field.defaultSets &&
+          field.defaultSets > 0 &&
+          field.defaultValue !== undefined
+        ) {
+          const count = Math.min(20, Math.round(field.defaultSets));
+          values[field.id] = Array.from({ length: count }, () => field.defaultValue!);
+        } else {
+          values[field.id] = [];
+        }
+      } else if (field.defaultValue !== undefined) {
+        values[field.id] = field.defaultValue;
+      }
     } else if (field.type === 'select' && field.defaultOptionIds?.length) {
       values[field.id] = field.multiple
         ? [...field.defaultOptionIds]

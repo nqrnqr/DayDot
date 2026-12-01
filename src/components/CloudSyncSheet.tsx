@@ -150,7 +150,7 @@ export function CloudSyncSheet({
       const updated = { ...config, autoSync: nextVal };
       saveSyncConfig(updated);
       onConfigSaved(updated);
-      onNotify(nextVal ? '已开启自动同步' : '已切换为手动同步');
+      onNotify(nextVal ? '已开启每日自动同步' : '已切换为仅手动同步');
     }
   };
 
@@ -196,7 +196,7 @@ export function CloudSyncSheet({
                         ? '上次同步失败'
                         : meta.pendingChanges
                           ? config.autoSync
-                            ? '有未上传改动，切后台或稍后自动合并提交'
+                            ? '有未上传改动，次日首次打开自动同步或点击立即同步'
                             : '有未上传改动，点击右侧立即同步'
                           : meta.lastSyncedAt
                             ? `上次同步：${formatRelativeSince(meta.lastSyncedAt)}`
@@ -227,10 +227,10 @@ export function CloudSyncSheet({
             <div className="flex items-center justify-between rounded-xl bg-[var(--bg-input)] px-3.5 py-2.5">
               <div>
                 <div className="text-xs font-medium text-[var(--fg-primary)]">
-                  自动静默同步
+                  每日自动同步
                 </div>
                 <div className="text-[11px] text-[var(--fg-muted)]">
-                  连续改动 30 秒内合并提交，切后台或锁屏立即补推
+                  每天首次打开应用时静默同步一次，随时可手动立即同步
                 </div>
               </div>
               <button

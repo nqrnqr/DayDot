@@ -102,7 +102,6 @@ export function App() {
   const [syncMeta, setSyncMeta] = useState<SyncStatusMeta>(() => loadSyncMeta());
   const [syncing, setSyncing] = useState(false);
   const [cloudSyncOpen, setCloudSyncOpen] = useState(false);
-  const autoSyncTimerRef = useRef<number | null>(null);
 
   const [recordSheetState, setRecordSheetState] = useState<{
     open: boolean;
@@ -246,33 +245,18 @@ export function App() {
     setActiveTab,
   ]);
 
-  const SYNC_DEBOUNCE_MS = 30_000;
-  const FOREGROUND_PULL_COOLDOWN_MS = 2 * 60_000;
-
   const runSync = useCallback(
     async (silent: boolean, overrideConfig?: GitHubSyncConfig) => {
       const cfg = overrideConfig ?? syncConfig;
       if (!cfg) return;
-      if (autoSyncTimerRef.current) {
-        window.clearTimeout(autoSyncTimerRef.current);
-        autoSyncTimerRef.current = null;
-      }
       setSyncing(true);
       try {
         const res = await syncWithGitHub(cfg);
-        const latest = loadSyncMeta();
-        setSyncMeta(latest);
+        setSyncMeta(loadSyncMeta());
         if (!silent) {
           showToast(res.summary);
         } else if (res.pulledCount > 0) {
           showToast(`云端已同步 ${res.pulledCount} 项更新`);
-        }
-        // If another local edit occurred while this sync was in-flight, schedule a follow-up batch
-        if (latest.pendingChanges && cfg.autoSync && navigator.onLine) {
-          autoSyncTimerRef.current = window.setTimeout(() => {
-            autoSyncTimerRef.current = null;
-            void runSync(true);
-          }, SYNC_DEBOUNCE_MS);
         }
       } catch (err) {
         setSyncMeta(loadSyncMeta());
@@ -286,88 +270,58 @@ export function App() {
     [syncConfig, showToast],
   );
 
-  const flushPendingSync = useCallback(() => {
+  // Daily auto-sync guard: run at most once per calendar day (when today hasn't synced yet)
+  const maybeRunDailyAutoSync = useCallback(() => {
     if (!syncConfig?.autoSync || !navigator.onLine) return;
     const latest = loadSyncMeta();
-    if (!latest.pendingChanges) return;
+    if (latest.lastSyncedAt && isSameDay(latest.lastSyncedAt, Date.now())) {
+      return;
+    }
     void runSync(true);
   }, [syncConfig, runSync]);
 
-  const handleForegroundResume = useCallback(() => {
-    if (!syncConfig?.autoSync || !navigator.onLine) return;
-    const latest = loadSyncMeta();
-    if (latest.pendingChanges) {
-      void runSync(true);
-      return;
-    }
-    const elapsed = Date.now() - (latest.lastSyncedAt ?? 0);
-    if (elapsed >= FOREGROUND_PULL_COOLDOWN_MS) {
-      void runSync(true);
-    }
-  }, [syncConfig, runSync]);
-
-  // Silent auto-sync on app startup when enabled (also flushes any pending changes left from offline/force-kill)
+  // Check daily sync once on startup
   const initialSyncDoneRef = useRef(false);
   useEffect(() => {
     if (!ready || initialSyncDoneRef.current) return;
     initialSyncDoneRef.current = true;
-    if (syncConfig?.autoSync && navigator.onLine) {
-      void runSync(true);
-    }
-  }, [ready, syncConfig, runSync]);
+    maybeRunDailyAutoSync();
+  }, [ready, maybeRunDailyAutoSync]);
 
-  // Track pending local mutations + 30s batch debounce when auto-sync is enabled
+  // Mark local changes as pending without triggering immediate background pushes
   useEffect(() => {
     const handleLocalChange = () => {
       if (!syncConfig) return;
       setSyncMeta(markSyncPending());
-      if (!syncConfig.autoSync || !navigator.onLine) return;
-      if (autoSyncTimerRef.current) window.clearTimeout(autoSyncTimerRef.current);
-      autoSyncTimerRef.current = window.setTimeout(() => {
-        autoSyncTimerRef.current = null;
-        void runSync(true);
-      }, SYNC_DEBOUNCE_MS);
     };
     window.addEventListener('daydot-local-change', handleLocalChange);
     return () => {
       window.removeEventListener('daydot-local-change', handleLocalChange);
-      if (autoSyncTimerRef.current) {
-        window.clearTimeout(autoSyncTimerRef.current);
-        autoSyncTimerRef.current = null;
-      }
     };
-  }, [syncConfig, runSync]);
+  }, [syncConfig]);
 
-  // Flush pending changes immediately on background / lock / tab switch / network reconnect,
-  // and pull silently on foreground return after cooldown
+  // Re-check daily sync when returning to foreground (covers long-lived backgrounded apps)
+  // or when network reconnects after an offline morning launch
   useEffect(() => {
     if (!syncConfig?.autoSync) return;
 
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        flushPendingSync();
-      } else if (document.visibilityState === 'visible') {
-        handleForegroundResume();
+      if (document.visibilityState === 'visible') {
+        maybeRunDailyAutoSync();
       }
     };
-    const onPageHide = () => {
-      flushPendingSync();
-    };
     const onOnline = () => {
-      flushPendingSync();
+      maybeRunDailyAutoSync();
     };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('pagehide', onPageHide);
     window.addEventListener('online', onOnline);
 
     let removeAppStateListener: (() => void) | undefined;
     if (Capacitor.isNativePlatform()) {
       void CapApp.addListener('appStateChange', ({ isActive }) => {
-        if (!isActive) {
-          flushPendingSync();
-        } else {
-          handleForegroundResume();
+        if (isActive) {
+          maybeRunDailyAutoSync();
         }
       }).then((handle) => {
         removeAppStateListener = () => {
@@ -378,11 +332,10 @@ export function App() {
 
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('online', onOnline);
       removeAppStateListener?.();
     };
-  }, [syncConfig, flushPendingSync, handleForegroundResume]);
+  }, [syncConfig, maybeRunDailyAutoSync]);
 
   // Filter out soft-deleted tombstones from UI queries
   const groups = useLiveQuery(

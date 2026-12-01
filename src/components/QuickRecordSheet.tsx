@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react';
-import { CalendarClock, Check, Trash2 } from 'lucide-react';
+import { CalendarClock, Check, Plus, Trash2, X } from 'lucide-react';
 import type { EventItem, EventRecord, FieldValue } from '../types/models';
 import { getColorToken } from '../constants/theme';
 import {
@@ -10,6 +10,11 @@ import {
   softDeleteRecord,
 } from '../db/db';
 import { toDatetimeLocalValue } from '../utils/date';
+import {
+  formatCleanNumber,
+  formatSetsSummary,
+  parseNumericSets,
+} from '../utils/stats';
 import { BottomSheetDialog } from './BottomSheetDialog';
 
 interface QuickRecordSheetProps {
@@ -33,6 +38,8 @@ export function QuickRecordSheet({
 }: QuickRecordSheetProps) {
   const formId = useId();
   const [values, setValues] = useState<Record<string, FieldValue>>({});
+  const [setInputs, setSetInputs] = useState<Record<string, string[]>>({});
+  const [activeSetIdx, setActiveSetIdx] = useState<Record<string, number | null>>({});
   const [note, setNote] = useState('');
   const [dateTimeStr, setDateTimeStr] = useState('');
   const [showTimePicker, setShowTimePicker] = useState(false);
@@ -44,18 +51,41 @@ export function QuickRecordSheet({
     if (!open || !event) return;
     setConfirmDelete(false);
     setMissingFieldIds([]);
+    setActiveSetIdx({});
+
+    const nextValues: Record<string, FieldValue> = {};
+    const nextInputs: Record<string, string[]> = {};
+
     if (editingRecord) {
-      setValues({ ...editingRecord.values });
+      for (const [k, v] of Object.entries(editingRecord.values)) {
+        nextValues[k] = Array.isArray(v) ? ([...v] as FieldValue) : v;
+      }
       setNote(editingRecord.note ?? '');
       setDateTimeStr(toDatetimeLocalValue(editingRecord.timestamp));
       setShowTimePicker(true);
     } else {
-      setValues(buildDefaultValues(event));
+      Object.assign(nextValues, buildDefaultValues(event));
       setNote('');
       const ts = initialTimestamp ?? Date.now();
       setDateTimeStr(toDatetimeLocalValue(ts));
       setShowTimePicker(Boolean(initialTimestamp));
     }
+
+    for (const field of event.fields) {
+      if (field.type !== 'number') continue;
+      const raw = nextValues[field.id];
+      const isSetMode = Boolean(field.trackSets) || Array.isArray(raw);
+      if (!isSetMode) continue;
+      const parsed = Array.isArray(raw)
+        ? (parseNumericSets(raw) ?? [])
+        : typeof raw === 'number' && Number.isFinite(raw)
+          ? [raw]
+          : [];
+      nextInputs[field.id] = parsed.map((n) => String(n));
+    }
+
+    setValues(nextValues);
+    setSetInputs(nextInputs);
   }, [open, event, editingRecord, initialTimestamp]);
 
   if (!event) return null;
@@ -67,14 +97,28 @@ export function QuickRecordSheet({
     );
   };
 
+  const parseTileStrings = (tiles: string[]): number[] =>
+    tiles
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n) && n > 0)
+      .map((n) => Number(n.toFixed(2)));
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
 
+    const finalValues: Record<string, FieldValue> = { ...values };
+    for (const field of event.fields) {
+      if (field.type !== 'number') continue;
+      const isSetMode = Boolean(field.trackSets) || Array.isArray(finalValues[field.id]);
+      if (!isSetMode) continue;
+      finalValues[field.id] = parseTileStrings(setInputs[field.id] ?? []);
+    }
+
     const missing: string[] = [];
     for (const field of event.fields) {
       if (!field.required) continue;
-      const val = values[field.id];
+      const val = finalValues[field.id];
       const isEmpty =
         val === undefined ||
         val === '' ||
@@ -97,7 +141,7 @@ export function QuickRecordSheet({
       if (editingRecord) {
         await db.records.update(editingRecord.id, {
           timestamp,
-          values,
+          values: finalValues,
           note: note.trim() || undefined,
           updatedAt: now,
         });
@@ -108,7 +152,7 @@ export function QuickRecordSheet({
           id: createId('rec'),
           eventId: event.id,
           timestamp,
-          values,
+          values: finalValues,
           note: note.trim() || undefined,
           createdAt: now,
           updatedAt: now,
@@ -176,6 +220,223 @@ export function QuickRecordSheet({
 
           if (field.type === 'number') {
             const raw = values[field.id];
+            const isSetMode = Boolean(field.trackSets) || Array.isArray(raw);
+
+            if (isSetMode) {
+              const tiles = setInputs[field.id] ?? [];
+              const validSets = parseTileStrings(tiles);
+              const total = Number(validSets.reduce((acc, n) => acc + n, 0).toFixed(2));
+              const summary = formatSetsSummary(validSets);
+              const focusedIdx = activeSetIdx[field.id] ?? null;
+
+              const commitTiles = (nextTiles: string[]) => {
+                setSetInputs((prev) => ({ ...prev, [field.id]: nextTiles }));
+                const nextNums = parseTileStrings(nextTiles);
+                setValues((prev) => ({ ...prev, [field.id]: nextNums }));
+                if (nextNums.length > 0) clearMissing(field.id);
+              };
+
+              const updateTileAt = (idx: number, text: string) => {
+                const next = [...tiles];
+                next[idx] = text;
+                commitTiles(next);
+              };
+
+              const removeTileAt = (idx: number) => {
+                const next = tiles.filter((_, i) => i !== idx);
+                commitTiles(next);
+                setActiveSetIdx((prev) => {
+                  const cur = prev[field.id] ?? null;
+                  if (cur === null) return prev;
+                  if (cur === idx) return { ...prev, [field.id]: null };
+                  if (cur > idx) return { ...prev, [field.id]: cur - 1 };
+                  return prev;
+                });
+              };
+
+              const appendTile = (presetVal?: number) => {
+                const fallbackVal =
+                  presetVal ??
+                  (validSets.length > 0
+                    ? validSets[validSets.length - 1]
+                    : field.defaultValue && field.defaultValue > 0
+                      ? field.defaultValue
+                      : undefined);
+                const nextText = fallbackVal !== undefined ? String(fallbackVal) : '';
+                const next = [...tiles, nextText];
+                commitTiles(next);
+                setActiveSetIdx((prev) => ({ ...prev, [field.id]: null }));
+              };
+
+              const handleQuickStepClick = (preset: number) => {
+                if (focusedIdx !== null && focusedIdx >= 0 && focusedIdx < tiles.length) {
+                  updateTileAt(focusedIdx, String(preset));
+                } else {
+                  appendTile(preset);
+                }
+              };
+
+              const activeTileNum =
+                focusedIdx !== null && tiles[focusedIdx] !== undefined
+                  ? Number(tiles[focusedIdx])
+                  : NaN;
+
+              return (
+                <div
+                  key={field.id}
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget) {
+                      setActiveSetIdx((prev) => ({ ...prev, [field.id]: null }));
+                    }
+                  }}
+                  className={`rounded-[20px] bg-[var(--bg-surface)] p-4 ${
+                    isMissing ? 'ring-1.5 ring-rose-500' : ''
+                  }`}
+                >
+                  {/* Clean Header Row: Field Name + Live Inline Total */}
+                  <div className="mb-3 flex items-baseline justify-between gap-2">
+                    <span className="text-xs font-medium tracking-wide text-[var(--fg-muted)]">
+                      {field.name}
+                      {field.required && (
+                        <span className="ml-0.5 text-rose-500" aria-hidden="true">
+                          *
+                        </span>
+                      )}
+                    </span>
+
+                    {isMissing ? (
+                      <span className="text-[11px] font-medium text-rose-500">
+                        请至少添加一组
+                      </span>
+                    ) : validSets.length > 0 ? (
+                      <div className="flex min-w-0 items-baseline gap-1.5 tabular-nums">
+                        <span className="text-sm font-semibold text-[var(--fg-primary)]">
+                          共 {formatCleanNumber(total)}
+                          {field.unit ? ` ${field.unit}` : ''}
+                        </span>
+                        {summary && (
+                          <span className="truncate text-xs text-[var(--fg-muted)]">
+                            · {summary}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-[var(--fg-muted)]">
+                        点 + 或档位添加
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Layer 1 (Primary Visual Focus): Inline Editable Set Tiles + Dashed [ + ] */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {tiles.map((txt, idx) => {
+                      const isFocused = focusedIdx === idx;
+                      return (
+                        <div
+                          key={idx}
+                          className="group relative flex h-12 w-[70px] items-center justify-center rounded-2xl transition"
+                          style={
+                            isFocused
+                              ? {
+                                  backgroundColor: 'var(--bg-surface)',
+                                  boxShadow: `inset 0 0 0 1.5px ${color.solid}`,
+                                }
+                              : {
+                                  backgroundColor: 'var(--bg-input)',
+                                }
+                          }
+                        >
+                          <input
+                            type="number"
+                            step="any"
+                            inputMode="decimal"
+                            aria-label={`第 ${idx + 1} 组${field.name}`}
+                            value={txt}
+                            onFocus={(e) => {
+                              setActiveSetIdx((prev) => ({ ...prev, [field.id]: idx }));
+                              e.currentTarget.select();
+                            }}
+                            onChange={(e) => updateTileAt(idx, e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                appendTile();
+                              } else if (e.key === 'Backspace' && txt === '' && tiles.length > 1) {
+                                e.preventDefault();
+                                removeTileAt(idx);
+                              }
+                            }}
+                            placeholder="0"
+                            className="no-number-spinner h-full w-full bg-transparent px-2 text-center text-[19px] font-semibold text-[var(--fg-primary)] tabular-nums placeholder:text-[var(--fg-muted)] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => removeTileAt(idx)}
+                            aria-label={`删除第 ${idx + 1} 组`}
+                            className={`absolute -top-1.5 -right-1.5 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-[var(--bg-surface)] text-[var(--fg-muted)] shadow-xs ring-1 ring-[var(--border-color)] transition hover:text-rose-500 ${
+                              isFocused
+                                ? 'opacity-100'
+                                : 'opacity-60 group-hover:opacity-100'
+                            }`}
+                          >
+                            <X className="h-2.5 w-2.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+
+                    <button
+                      type="button"
+                      onClick={() => appendTile()}
+                      aria-label="添加一组"
+                      title="添加一组"
+                      className="flex h-12 w-[70px] items-center justify-center rounded-2xl border border-dashed border-[var(--border-color)] text-[var(--fg-muted)] transition hover:border-[var(--fg-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--fg-primary)] active:scale-95"
+                    >
+                      <Plus className="h-4.5 w-4.5 stroke-[2]" />
+                    </button>
+                  </div>
+
+                  {/* Layer 2 (Quiet Quick-Step Pills) */}
+                  {field.quickSteps && field.quickSteps.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {field.quickSteps.map((preset) => {
+                        const active =
+                          focusedIdx !== null &&
+                          !Number.isNaN(activeTileNum) &&
+                          activeTileNum === preset;
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => handleQuickStepClick(preset)}
+                            className="rounded-full px-3.5 py-1.5 text-xs font-medium tabular-nums transition active:scale-95"
+                            style={
+                              active
+                                ? {
+                                    backgroundColor: color.soft,
+                                    color: color.ink,
+                                    boxShadow: `inset 0 0 0 1px ${color.solid}`,
+                                  }
+                                : {
+                                    backgroundColor: 'var(--bg-subtle)',
+                                    color: 'var(--fg-secondary)',
+                                  }
+                            }
+                          >
+                            {preset}
+                            {field.unit ? ` ${field.unit}` : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
             const numVal =
               typeof raw === 'number'
                 ? raw
@@ -275,8 +536,8 @@ export function QuickRecordSheet({
 
           if (field.type === 'select') {
             const current = values[field.id];
-            const selectedIds = Array.isArray(current)
-              ? current
+            const selectedIds: string[] = Array.isArray(current)
+              ? current.map(String)
               : typeof current === 'string' && current
                 ? [current]
                 : [];

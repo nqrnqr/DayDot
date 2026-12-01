@@ -14,6 +14,10 @@ export interface NumberFieldDef {
   required?: boolean;
   defaultValue?: number;
   quickSteps?: number[];
+  /** 开启后按组记录（存储为 number[]，统计时自动汇总） */
+  trackSets?: boolean;
+  /** 按组记录时的默认组数（留空则不预填） */
+  defaultSets?: number;
 }
 
 export interface SelectFieldDef {
@@ -63,7 +67,7 @@ export interface EventItem {
   deletedAt?: number | null;
 }
 
-export type FieldValue = number | string | string[];
+export type FieldValue = number | string | string[] | number[];
 
 export interface EventRecord {
   id: string;

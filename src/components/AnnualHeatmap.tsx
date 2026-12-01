@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { EventRecord, NumberFieldDef } from '../types/models';
+import type { EventRecord } from '../types/models';
 import type { ResolvedPalette } from '../constants/theme';
 import { buildAnnualHeatmapColumns, formatFullDate, toDateKey } from '../utils/date';
-import { extractNumericValue, formatCleanNumber } from '../utils/stats';
 
 interface AnnualHeatmapProps {
   records: EventRecord[];
   year: number;
   color: ResolvedPalette;
-  metricField: NumberFieldDef | null;
-  metricMode: 'count' | 'value';
   onSelectDate?: (dateKey: string) => void;
 }
 
@@ -17,8 +14,6 @@ export function AnnualHeatmap({
   records,
   year,
   color,
-  metricField,
-  metricMode,
   onSelectDate,
 }: AnnualHeatmapProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -26,27 +21,22 @@ export function AnnualHeatmap({
   const [selectedCell, setSelectedCell] = useState<{
     dateKey: string;
     count: number;
-    value: number;
   } | null>(null);
 
   const columns = useMemo(() => buildAnnualHeatmapColumns(year), [year]);
 
-  const { dayStats, maxVal } = useMemo(() => {
-    const map = new Map<string, { count: number; value: number }>();
+  const { dayCounts, maxVal } = useMemo(() => {
+    const map = new Map<string, number>();
     for (const rec of records) {
       const key = toDateKey(rec.timestamp);
-      const prev = map.get(key) ?? { count: 0, value: 0 };
-      prev.count += 1;
-      prev.value += metricField ? extractNumericValue(rec, metricField.id) : 1;
-      map.set(key, prev);
+      map.set(key, (map.get(key) ?? 0) + 1);
     }
     let max = 0;
-    map.forEach((stat) => {
-      const v = metricMode === 'value' && metricField ? stat.value : stat.count;
-      if (v > max) max = v;
+    map.forEach((cnt) => {
+      if (cnt > max) max = cnt;
     });
-    return { dayStats: map, maxVal: Math.max(1, max) };
-  }, [records, metricField, metricMode]);
+    return { dayCounts: map, maxVal: Math.max(1, max) };
+  }, [records]);
 
   const updateFadeEdges = useCallback(() => {
     const el = scrollRef.current;
@@ -92,9 +82,6 @@ export function AnnualHeatmap({
           <span className="truncate rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-xs font-medium text-[var(--fg-secondary)]">
             {formatFullDate(new Date(selectedCell.dateKey + 'T00:00:00'))} ·{' '}
             {selectedCell.count} 次
-            {metricField && selectedCell.value > 0
-              ? ` (${formatCleanNumber(selectedCell.value)} ${metricField.unit})`
-              : ''}
           </span>
         ) : (
           <div className="flex items-center gap-1 text-[11px] font-medium text-[var(--fg-muted)]">
@@ -155,13 +142,9 @@ export function AnnualHeatmap({
                   {col.monthLabel ?? ''}
                 </div>
                 {col.days.map((day) => {
-                  const stat = dayStats.get(day.dateKey);
-                  const val =
-                    metricMode === 'value' && metricField
-                      ? stat?.value ?? 0
-                      : stat?.count ?? 0;
+                  const cnt = dayCounts.get(day.dateKey) ?? 0;
                   const isSelected = selectedCell?.dateKey === day.dateKey;
-                  const bg = getCellColor(val);
+                  const bg = getCellColor(cnt);
                   const isFirstOfMonth = day.dayOfMonth === 1;
 
                   return (
@@ -171,21 +154,20 @@ export function AnnualHeatmap({
                       onClick={() => {
                         setSelectedCell({
                           dateKey: day.dateKey,
-                          count: stat?.count ?? 0,
-                          value: stat?.value ?? 0,
+                          count: cnt,
                         });
-                        if (stat && stat.count > 0 && onSelectDate) {
+                        if (cnt > 0 && onSelectDate) {
                           onSelectDate(day.dateKey);
                         }
                       }}
-                      aria-label={`${day.dateKey}: ${stat?.count ?? 0} 次`}
-                      title={`${day.dateKey}: ${stat?.count ?? 0} 次`}
+                      aria-label={`${day.dateKey}: ${cnt} 次`}
+                      title={`${day.dateKey}: ${cnt} 次`}
                       className={`flex h-[18px] w-[18px] items-center justify-center rounded-[5px] text-[9px] font-semibold transition-transform active:scale-90 lg:aspect-square lg:h-auto lg:w-full lg:rounded-[4px] lg:text-[8px] xl:text-[9px] ${
-                        day.isFuture && val === 0 ? 'opacity-45' : ''
+                        day.isFuture && cnt === 0 ? 'opacity-45' : ''
                       } ${isSelected ? 'ring-2 ring-[var(--fg-primary)] ring-offset-1 ring-offset-[var(--bg-surface)]' : ''}`}
                       style={{
                         backgroundColor: bg,
-                        color: val > 0 ? '#FFFFFF' : 'var(--fg-muted)',
+                        color: cnt > 0 ? '#FFFFFF' : 'var(--fg-muted)',
                       }}
                     >
                       {isFirstOfMonth ? '1' : ''}

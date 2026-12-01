@@ -1,6 +1,10 @@
 import type { EventItem, EventRecord } from '../types/models';
 import { getColorToken } from '../constants/theme';
-import { formatCleanNumber } from '../utils/stats';
+import {
+  formatCleanNumber,
+  formatSetsSummary,
+  parseNumericSets,
+} from '../utils/stats';
 
 interface RecordValueChipsProps {
   event: EventItem;
@@ -16,7 +20,13 @@ export function RecordValueChips({
   compact,
 }: RecordValueChipsProps) {
   const color = getColorToken(event.color, isDark);
-  const rows: { key: string; label: string; value: string; isPrimary?: boolean }[] = [];
+  const rows: {
+    key: string;
+    label: string;
+    value: string;
+    detail?: string | null;
+    isPrimary?: boolean;
+  }[] = [];
 
   for (const field of event.fields) {
     const val = record.values[field.id];
@@ -24,15 +34,28 @@ export function RecordValueChips({
       continue;
     }
 
-    if (field.type === 'number' && typeof val === 'number') {
-      rows.push({
-        key: field.id,
-        label: field.name,
-        value: `${formatCleanNumber(val)}${field.unit ? ` ${field.unit}` : ''}`,
-        isPrimary: true,
-      });
+    if (field.type === 'number') {
+      if (Array.isArray(val)) {
+        const sets = parseNumericSets(val);
+        if (!sets) continue;
+        const total = Number(sets.reduce((acc, n) => acc + n, 0).toFixed(2));
+        rows.push({
+          key: field.id,
+          label: field.name,
+          value: `${formatCleanNumber(total)}${field.unit ? ` ${field.unit}` : ''}`,
+          detail: formatSetsSummary(sets),
+          isPrimary: true,
+        });
+      } else if (typeof val === 'number') {
+        rows.push({
+          key: field.id,
+          label: field.name,
+          value: `${formatCleanNumber(val)}${field.unit ? ` ${field.unit}` : ''}`,
+          isPrimary: true,
+        });
+      }
     } else if (field.type === 'select') {
-      const ids = Array.isArray(val) ? val : [String(val)];
+      const ids = Array.isArray(val) ? val.map(String) : [String(val)];
       const labels = ids
         .map((id) => field.options.find((o) => o.id === id)?.label)
         .filter((s): s is string => Boolean(s));
@@ -68,13 +91,18 @@ export function RecordValueChips({
         {rows.length > 0 && (
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[13px]">
             {rows.map((r) => (
-              <span key={r.key} className="inline-flex items-baseline gap-1">
+              <span key={r.key} className="inline-flex items-baseline gap-1.5">
                 <span
-                  className={r.isPrimary ? 'font-medium' : 'font-normal text-[var(--fg-secondary)]'}
+                  className={r.isPrimary ? 'font-medium tabular-nums' : 'font-normal text-[var(--fg-secondary)]'}
                   style={r.isPrimary ? { color: color.ink } : undefined}
                 >
                   {r.value}
                 </span>
+                {r.detail && (
+                  <span className="text-xs font-normal text-[var(--fg-muted)] tabular-nums">
+                    {r.detail}
+                  </span>
+                )}
               </span>
             ))}
           </div>
@@ -94,10 +122,17 @@ export function RecordValueChips({
           {rows.map((r) => (
             <div
               key={r.key}
-              className="flex items-baseline gap-3 text-[13.5px] leading-snug"
+              className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[13.5px] leading-snug"
             >
               <span className="shrink-0 text-[var(--fg-muted)]">{r.label}</span>
-              <span className="text-[var(--fg-primary)]">{r.value}</span>
+              <span className="inline-flex flex-wrap items-baseline gap-x-2">
+                <span className="text-[var(--fg-primary)] tabular-nums">{r.value}</span>
+                {r.detail && (
+                  <span className="text-xs text-[var(--fg-muted)] tabular-nums">
+                    {r.detail}
+                  </span>
+                )}
+              </span>
             </div>
           ))}
         </div>

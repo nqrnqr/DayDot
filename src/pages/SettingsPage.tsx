@@ -124,21 +124,81 @@ export function SettingsPage({
     }
   };
 
+  const copyTextFallback = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fall through to legacy textarea copy
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
   const handleExport = async () => {
     const payload = await exportBackupJson();
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json',
-    });
+    const jsonText = JSON.stringify(payload, null, 2);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const fileName = `daydot-backup-${stamp}.json`;
+    const summary = `${payload.events.length} 个事件 / ${payload.records.length} 条记录`;
+
+    // Android Capacitor WebView silently ignores <a download="blob:...">,
+    // so prefer native Web Share (file) and fall back to clipboard copy.
+    if (nativeAndroid) {
+      try {
+        const file = new File([jsonText], fileName, { type: 'application/json' });
+        if (
+          typeof navigator.share === 'function' &&
+          typeof navigator.canShare === 'function' &&
+          navigator.canShare({ files: [file] })
+        ) {
+          await navigator.share({
+            files: [file],
+            title: 'DayDot 数据备份',
+          });
+          onNotify(`已分享备份（${summary}）`);
+          return;
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        // Fall through to clipboard fallback
+      }
+
+      const copied = await copyTextFallback(jsonText);
+      if (copied) {
+        onNotify(`已复制备份 JSON 到剪贴板（${summary}），可粘贴保存为 .json`);
+      } else {
+        onNotify('手机端无法直接写入文件，请在电脑浏览器导出或使用云同步');
+      }
+      return;
+    }
+
+    const blob = new Blob([jsonText], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    const stamp = new Date().toISOString().slice(0, 10);
     a.href = url;
-    a.download = `daydot-backup-${stamp}.json`;
+    a.download = fileName;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
-    onNotify(
-      `已导出备份（${payload.events.length} 个事件 / ${payload.records.length} 条记录）`,
-    );
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onNotify(`已导出备份（${summary}）`);
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {

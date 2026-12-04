@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
-import { CalendarClock, Check, Plus, Trash2, X } from 'lucide-react';
-import type { EventItem, EventRecord, FieldValue } from '../types/models';
+import { CalendarClock, Check, Minus, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import type { EventItem, EventRecord, FieldValue, NumberFieldDef } from '../types/models';
 import { getColorToken } from '../constants/theme';
 import {
   buildDefaultValues,
@@ -9,7 +9,7 @@ import {
   notifyLocalMutation,
   softDeleteRecord,
 } from '../db/db';
-import { toDatetimeLocalValue } from '../utils/date';
+import { formatTime, toDatetimeLocalValue } from '../utils/date';
 import {
   formatCleanNumber,
   formatSetsSummary,
@@ -21,6 +21,7 @@ interface QuickRecordSheetProps {
   open: boolean;
   event: EventItem | null;
   editingRecord?: EventRecord | null;
+  resumeRecord?: EventRecord | null;
   initialTimestamp?: number;
   isDark?: boolean;
   onClose: () => void;
@@ -31,14 +32,17 @@ export function QuickRecordSheet({
   open,
   event,
   editingRecord,
+  resumeRecord,
   initialTimestamp,
   isDark = false,
   onClose,
   onSaved,
 }: QuickRecordSheetProps) {
   const formId = useId();
+  const [sheetMode, setSheetMode] = useState<'edit' | 'resume' | 'new'>('new');
   const [values, setValues] = useState<Record<string, FieldValue>>({});
   const [setInputs, setSetInputs] = useState<Record<string, string[]>>({});
+  const [originalSetCounts, setOriginalSetCounts] = useState<Record<string, number>>({});
   const [activeSetIdx, setActiveSetIdx] = useState<Record<string, number | null>>({});
   const [note, setNote] = useState('');
   const [dateTimeStr, setDateTimeStr] = useState('');
@@ -47,49 +51,106 @@ export function QuickRecordSheet({
   const [missingFieldIds, setMissingFieldIds] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    if (!open || !event) return;
+  const hydrateForMode = (
+    targetEvent: EventItem,
+    targetMode: 'edit' | 'resume' | 'new',
+    sourceRecord: EventRecord | null | undefined,
+    fallbackTs?: number,
+  ) => {
+    setSheetMode(targetMode);
     setConfirmDelete(false);
     setMissingFieldIds([]);
-    setActiveSetIdx({});
 
     const nextValues: Record<string, FieldValue> = {};
     const nextInputs: Record<string, string[]> = {};
+    const nextOriginalCounts: Record<string, number> = {};
+    const nextActiveIdx: Record<string, number | null> = {};
 
-    if (editingRecord) {
-      for (const [k, v] of Object.entries(editingRecord.values)) {
+    if ((targetMode === 'edit' || targetMode === 'resume') && sourceRecord) {
+      for (const [k, v] of Object.entries(sourceRecord.values)) {
         nextValues[k] = Array.isArray(v) ? ([...v] as FieldValue) : v;
       }
-      setNote(editingRecord.note ?? '');
-      setDateTimeStr(toDatetimeLocalValue(editingRecord.timestamp));
-      setShowTimePicker(true);
+      setNote(sourceRecord.note ?? '');
+      setDateTimeStr(toDatetimeLocalValue(sourceRecord.timestamp));
+      setShowTimePicker(targetMode === 'edit');
     } else {
-      Object.assign(nextValues, buildDefaultValues(event));
+      Object.assign(nextValues, buildDefaultValues(targetEvent));
       setNote('');
-      const ts = initialTimestamp ?? Date.now();
+      const ts = fallbackTs ?? Date.now();
       setDateTimeStr(toDatetimeLocalValue(ts));
-      setShowTimePicker(Boolean(initialTimestamp));
+      setShowTimePicker(Boolean(fallbackTs));
     }
 
-    for (const field of event.fields) {
+    for (const field of targetEvent.fields) {
       if (field.type !== 'number') continue;
       const raw = nextValues[field.id];
       const isSetMode = Boolean(field.trackSets) || Array.isArray(raw);
       if (!isSetMode) continue;
+
       const parsed = Array.isArray(raw)
         ? (parseNumericSets(raw) ?? [])
-        : typeof raw === 'number' && Number.isFinite(raw)
+        : typeof raw === 'number' && Number.isFinite(raw) && raw > 0
           ? [raw]
           : [];
-      nextInputs[field.id] = parsed.map((n) => String(n));
+
+      if (targetMode === 'resume' && sourceRecord) {
+        nextOriginalCounts[field.id] = parsed.length;
+        const carryVal =
+          parsed.length > 0
+            ? parsed[parsed.length - 1]
+            : field.defaultValue !== undefined && field.defaultValue > 0
+              ? field.defaultValue
+              : undefined;
+        const tiles = [
+          ...parsed.map((n) => String(n)),
+          carryVal !== undefined ? String(carryVal) : '',
+        ];
+        nextInputs[field.id] = tiles;
+        nextValues[field.id] = tiles
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isFinite(n) && n > 0)
+          .map((n) => Number(n.toFixed(2)));
+        nextActiveIdx[field.id] = tiles.length - 1;
+      } else {
+        nextInputs[field.id] = parsed.map((n) => String(n));
+      }
     }
 
     setValues(nextValues);
     setSetInputs(nextInputs);
-  }, [open, event, editingRecord, initialTimestamp]);
+    setOriginalSetCounts(nextOriginalCounts);
+    setActiveSetIdx(nextActiveIdx);
+  };
+
+  useEffect(() => {
+    if (!open || !event) return;
+    if (editingRecord) {
+      hydrateForMode(event, 'edit', editingRecord, initialTimestamp);
+    } else if (resumeRecord) {
+      hydrateForMode(event, 'resume', resumeRecord, initialTimestamp);
+    } else {
+      hydrateForMode(event, 'new', null, initialTimestamp);
+    }
+  }, [open, event, editingRecord, resumeRecord, initialTimestamp]);
 
   if (!event) return null;
   const color = getColorToken(event.color, isDark);
+  const isExplicitEdit = Boolean(editingRecord);
+  const canResume = !isExplicitEdit && Boolean(resumeRecord);
+  const isResuming = canResume && sheetMode === 'resume';
+  const activeTargetRecord = isExplicitEdit
+    ? editingRecord
+    : isResuming
+      ? resumeRecord
+      : null;
+
+  const primarySetField = event.fields.find(
+    (f): f is NumberFieldDef => f.type === 'number' && Boolean(f.trackSets),
+  );
+  const resumeOriginalSetCount =
+    resumeRecord && primarySetField
+      ? (parseNumericSets(resumeRecord.values[primarySetField.id])?.length ?? 0)
+      : 0;
 
   const clearMissing = (fieldId: string) => {
     setMissingFieldIds((prev) =>
@@ -102,6 +163,10 @@ export function QuickRecordSheet({
       .map((s) => Number(s.trim()))
       .filter((n) => Number.isFinite(n) && n > 0)
       .map((n) => Number(n.toFixed(2)));
+
+  const currentPrimarySetCount = primarySetField
+    ? parseTileStrings(setInputs[primarySetField.id] ?? []).length
+    : 0;
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -138,15 +203,26 @@ export function QuickRecordSheet({
       const timestamp = Number.isNaN(parsedTime) ? Date.now() : parsedTime;
       const now = Date.now();
 
-      if (editingRecord) {
-        await db.records.update(editingRecord.id, {
+      if (activeTargetRecord) {
+        await db.records.update(activeTargetRecord.id, {
           timestamp,
           values: finalValues,
           note: note.trim() || undefined,
           updatedAt: now,
         });
         notifyLocalMutation();
-        onSaved?.('已更新记录');
+        if (isResuming) {
+          const savedPrimarySets = primarySetField
+            ? (parseNumericSets(finalValues[primarySetField.id])?.length ?? 0)
+            : 0;
+          onSaved?.(
+            savedPrimarySets > 0
+              ? `已更新「${event.name}」· 共 ${savedPrimarySets} 组`
+              : `已更新「${event.name}」`,
+          );
+        } else {
+          onSaved?.('已更新记录');
+        }
       } else {
         await db.records.add({
           id: createId('rec'),
@@ -178,15 +254,33 @@ export function QuickRecordSheet({
     onClose();
   };
 
+  const sheetSubtitle =
+    isResuming && resumeRecord
+      ? resumeOriginalSetCount > 0
+        ? `续记今日 ${formatTime(resumeRecord.timestamp)} · 原有 ${resumeOriginalSetCount} 组`
+        : `续记今日 ${formatTime(resumeRecord.timestamp)} 的记录`
+      : canResume
+        ? '新记一条 · 今日已有记录'
+        : undefined;
+
+  const submitLabel = isExplicitEdit
+    ? '保存修改'
+    : isResuming
+      ? currentPrimarySetCount > 0
+        ? `更新记录 · 共 ${currentPrimarySetCount} 组`
+        : '更新今日记录'
+      : '确认记录';
+
   return (
     <BottomSheetDialog
       open={open}
       onClose={onClose}
-      title={editingRecord ? `编辑 · ${event.name}` : event.name}
+      title={isExplicitEdit ? `编辑 · ${event.name}` : event.name}
+      subtitle={sheetSubtitle}
       accentColor={color.solid}
       bodyStyle={{ backgroundColor: 'var(--bg-canvas)' }}
       headerRight={
-        editingRecord ? (
+        isExplicitEdit ? (
           <button
             type="button"
             onClick={handleDelete}
@@ -196,8 +290,44 @@ export function QuickRecordSheet({
                 : 'bg-red-500/12 text-red-500 hover:bg-red-500/20'
             }`}
           >
-            <Trash2 className="h-3.5 w-3.5 shrink-0" />
+            <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{confirmDelete ? '确认删除' : '删除'}</span>
+          </button>
+        ) : canResume && resumeRecord ? (
+          <button
+            type="button"
+            onClick={() =>
+              hydrateForMode(
+                event,
+                isResuming ? 'new' : 'resume',
+                isResuming ? null : resumeRecord,
+                initialTimestamp,
+              )
+            }
+            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 text-xs font-medium transition active:scale-95"
+            style={
+              isResuming
+                ? {
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--fg-secondary)',
+                  }
+                : {
+                    backgroundColor: color.soft,
+                    color: color.ink,
+                  }
+            }
+          >
+            {isResuming ? (
+              <>
+                <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>新记一条</span>
+              </>
+            ) : (
+              <>
+                <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>回到续记</span>
+              </>
+            )}
           </button>
         ) : undefined
       }
@@ -209,8 +339,8 @@ export function QuickRecordSheet({
           className="flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-[15px] font-medium text-white transition active:scale-[0.98] disabled:opacity-60"
           style={{ backgroundColor: color.solid }}
         >
-          <Check className="h-4.5 w-4.5 stroke-[2.2]" />
-          {editingRecord ? '保存修改' : '确认记录'}
+          <Check className="h-4.5 w-4.5 stroke-[2.2]" aria-hidden="true" />
+          {submitLabel}
         </button>
       }
     >
@@ -245,6 +375,11 @@ export function QuickRecordSheet({
               const removeTileAt = (idx: number) => {
                 const next = tiles.filter((_, i) => i !== idx);
                 commitTiles(next);
+                setOriginalSetCounts((prev) => {
+                  const orig = prev[field.id];
+                  if (orig === undefined || idx >= orig) return prev;
+                  return { ...prev, [field.id]: Math.max(0, orig - 1) };
+                });
                 setActiveSetIdx((prev) => {
                   const cur = prev[field.id] ?? null;
                   if (cur === null) return prev;
@@ -254,7 +389,7 @@ export function QuickRecordSheet({
                 });
               };
 
-              const appendTile = (presetVal?: number) => {
+              const appendTile = (presetVal?: number, selectNew = false) => {
                 const fallbackVal =
                   presetVal ??
                   (validSets.length > 0
@@ -265,17 +400,59 @@ export function QuickRecordSheet({
                 const nextText = fallbackVal !== undefined ? String(fallbackVal) : '';
                 const next = [...tiles, nextText];
                 commitTiles(next);
-                setActiveSetIdx((prev) => ({ ...prev, [field.id]: null }));
+                setActiveSetIdx((prev) => ({
+                  ...prev,
+                  [field.id]: selectNew ? next.length - 1 : null,
+                }));
               };
 
               const handleQuickStepClick = (preset: number) => {
                 if (focusedIdx !== null && focusedIdx >= 0 && focusedIdx < tiles.length) {
                   updateTileAt(focusedIdx, String(preset));
                 } else {
-                  appendTile(preset);
+                  appendTile(preset, false);
                 }
               };
 
+              const targetStepIdx =
+                focusedIdx !== null && focusedIdx >= 0 && focusedIdx < tiles.length
+                  ? focusedIdx
+                  : tiles.length > 0
+                    ? tiles.length - 1
+                    : null;
+
+              const targetStepVal =
+                targetStepIdx !== null &&
+                tiles[targetStepIdx] !== undefined &&
+                tiles[targetStepIdx].trim() !== ''
+                  ? Number(tiles[targetStepIdx])
+                  : NaN;
+
+              const canDecrement =
+                targetStepIdx !== null &&
+                Number.isFinite(targetStepVal) &&
+                targetStepVal > 1;
+
+              const stepActiveTile = (delta: number) => {
+                if (targetStepIdx === null) {
+                  if (delta > 0) {
+                    const startVal =
+                      field.defaultValue && field.defaultValue > 0
+                        ? field.defaultValue
+                        : 1;
+                    const next = [String(startVal)];
+                    commitTiles(next);
+                    setActiveSetIdx((prev) => ({ ...prev, [field.id]: 0 }));
+                  }
+                  return;
+                }
+                const base = Number.isFinite(targetStepVal) ? targetStepVal : 0;
+                const nextNum = Math.max(1, Number((base + delta).toFixed(2)));
+                updateTileAt(targetStepIdx, String(nextNum));
+                setActiveSetIdx((prev) => ({ ...prev, [field.id]: targetStepIdx }));
+              };
+
+              const origCount = originalSetCounts[field.id];
               const activeTileNum =
                 focusedIdx !== null && tiles[focusedIdx] !== undefined
                   ? Number(tiles[focusedIdx])
@@ -328,9 +505,11 @@ export function QuickRecordSheet({
                   </div>
 
                   {/* Layer 1 (Primary Visual Focus): Inline Editable Set Tiles + Dashed [ + ] */}
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     {tiles.map((txt, idx) => {
                       const isFocused = focusedIdx === idx;
+                      const isNewlyAdded =
+                        isResuming && origCount !== undefined && idx >= origCount;
                       return (
                         <div
                           key={idx}
@@ -341,16 +520,29 @@ export function QuickRecordSheet({
                                   backgroundColor: 'var(--bg-surface)',
                                   boxShadow: `inset 0 0 0 1.5px ${color.solid}`,
                                 }
-                              : {
-                                  backgroundColor: 'var(--bg-input)',
-                                }
+                              : isNewlyAdded
+                                ? {
+                                    backgroundColor: color.soft,
+                                    boxShadow: `inset 0 0 0 1px ${color.solid}55`,
+                                  }
+                                : {
+                                    backgroundColor: 'var(--bg-input)',
+                                  }
                           }
                         >
+                          {isNewlyAdded && (
+                            <span
+                              className="pointer-events-none absolute -top-2 left-1.5 rounded-full px-1.5 py-[1px] text-[9px] leading-tight font-semibold text-white shadow-xs"
+                              style={{ backgroundColor: color.solid }}
+                            >
+                              新
+                            </span>
+                          )}
                           <input
                             type="number"
                             step="any"
                             inputMode="decimal"
-                            aria-label={`第 ${idx + 1} 组${field.name}`}
+                            aria-label={`第 ${idx + 1} 组${field.name}${isNewlyAdded ? '（新增）' : ''}`}
                             value={txt}
                             onFocus={(e) => {
                               setActiveSetIdx((prev) => ({ ...prev, [field.id]: idx }));
@@ -360,7 +552,7 @@ export function QuickRecordSheet({
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
                                 e.preventDefault();
-                                appendTile();
+                                appendTile(undefined, true);
                               } else if (e.key === 'Backspace' && txt === '' && tiles.length > 1) {
                                 e.preventDefault();
                                 removeTileAt(idx);
@@ -381,7 +573,7 @@ export function QuickRecordSheet({
                                 : 'opacity-60 group-hover:opacity-100'
                             }`}
                           >
-                            <X className="h-2.5 w-2.5" />
+                            <X className="h-2.5 w-2.5" aria-hidden="true" />
                           </button>
                         </div>
                       );
@@ -389,48 +581,86 @@ export function QuickRecordSheet({
 
                     <button
                       type="button"
-                      onClick={() => appendTile()}
+                      onClick={() => appendTile(undefined, true)}
                       aria-label="添加一组"
                       title="添加一组"
                       className="flex h-12 w-[70px] items-center justify-center rounded-2xl border border-dashed border-[var(--border-color)] text-[var(--fg-muted)] transition hover:border-[var(--fg-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--fg-primary)] active:scale-95"
                     >
-                      <Plus className="h-4.5 w-4.5 stroke-[2]" />
+                      <Plus className="h-4.5 w-4.5 stroke-[2]" aria-hidden="true" />
                     </button>
                   </div>
 
-                  {/* Layer 2 (Quiet Quick-Step Pills) */}
-                  {field.quickSteps && field.quickSteps.length > 0 && (
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {field.quickSteps.map((preset) => {
-                        const active =
-                          focusedIdx !== null &&
-                          !Number.isNaN(activeTileNum) &&
-                          activeTileNum === preset;
-                        return (
+                  {/* Layer 2: Quiet Quick-Step Pills + Compact -1/+1 Stepper */}
+                  {(tiles.length > 0 || (field.quickSteps && field.quickSteps.length > 0)) && (
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      {field.quickSteps &&
+                        field.quickSteps.length > 0 &&
+                        field.quickSteps.map((preset) => {
+                          const active =
+                            focusedIdx !== null &&
+                            !Number.isNaN(activeTileNum) &&
+                            activeTileNum === preset;
+                          return (
+                            <button
+                              key={preset}
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => handleQuickStepClick(preset)}
+                              className="inline-flex h-9 items-center rounded-full px-3.5 text-xs font-medium tabular-nums transition active:scale-95"
+                              style={
+                                active
+                                  ? {
+                                      backgroundColor: color.soft,
+                                      color: color.ink,
+                                      boxShadow: `inset 0 0 0 1px ${color.solid}`,
+                                    }
+                                  : {
+                                      backgroundColor: 'var(--bg-subtle)',
+                                      color: 'var(--fg-secondary)',
+                                    }
+                              }
+                            >
+                              {preset}
+                              {field.unit ? ` ${field.unit}` : ''}
+                            </button>
+                          );
+                        })}
+
+                      {tiles.length > 0 && (
+                        <div
+                          role="group"
+                          aria-label={`微调第 ${(targetStepIdx ?? tiles.length - 1) + 1} 组`}
+                          className={`inline-flex h-9 items-center overflow-hidden rounded-full bg-[var(--bg-subtle)] ring-1 ring-[var(--border-soft)] ${
+                            field.quickSteps && field.quickSteps.length > 0 ? 'ml-auto' : ''
+                          }`}
+                        >
                           <button
-                            key={preset}
+                            type="button"
+                            disabled={!canDecrement}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => stepActiveTile(-1)}
+                            aria-label={`第 ${(targetStepIdx ?? tiles.length - 1) + 1} 组减 1`}
+                            className="inline-flex h-full min-w-[44px] items-center justify-center gap-0.5 px-2.5 text-xs font-semibold text-[var(--fg-secondary)] tabular-nums transition hover:bg-[var(--bg-subtle-hover)] hover:text-[var(--fg-primary)] active:scale-95 disabled:opacity-35"
+                          >
+                            <Minus className="h-3.5 w-3.5 stroke-[2.2]" aria-hidden="true" />
+                            <span>1</span>
+                          </button>
+                          <span
+                            aria-hidden="true"
+                            className="h-4 w-px bg-[var(--border-color)]"
+                          />
+                          <button
                             type="button"
                             onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => handleQuickStepClick(preset)}
-                            className="rounded-full px-3.5 py-1.5 text-xs font-medium tabular-nums transition active:scale-95"
-                            style={
-                              active
-                                ? {
-                                    backgroundColor: color.soft,
-                                    color: color.ink,
-                                    boxShadow: `inset 0 0 0 1px ${color.solid}`,
-                                  }
-                                : {
-                                    backgroundColor: 'var(--bg-subtle)',
-                                    color: 'var(--fg-secondary)',
-                                  }
-                            }
+                            onClick={() => stepActiveTile(1)}
+                            aria-label={`第 ${(targetStepIdx ?? tiles.length - 1) + 1} 组加 1`}
+                            className="inline-flex h-full min-w-[44px] items-center justify-center gap-0.5 px-2.5 text-xs font-semibold text-[var(--fg-secondary)] tabular-nums transition hover:bg-[var(--bg-subtle-hover)] hover:text-[var(--fg-primary)] active:scale-95"
                           >
-                            {preset}
-                            {field.unit ? ` ${field.unit}` : ''}
+                            <Plus className="h-3.5 w-3.5 stroke-[2.2]" aria-hidden="true" />
+                            <span>1</span>
                           </button>
-                        );
-                      })}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

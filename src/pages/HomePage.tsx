@@ -30,7 +30,12 @@ import type { EventItem, EventRecord, Group } from '../types/models';
 import { getColorToken } from '../constants/theme';
 import { db, notifyLocalMutation } from '../db/db';
 import { formatRelativeSince, isSameDay } from '../utils/date';
-import { extractNumericValue, formatCleanNumber, getPrimaryNumberField } from '../utils/stats';
+import {
+  extractNumberSets,
+  extractNumericValue,
+  formatCleanNumber,
+  getPrimaryNumberField,
+} from '../utils/stats';
 import { EventIcon } from '../components/EventIcon';
 
 interface HomePageProps {
@@ -81,14 +86,38 @@ function SortableEventCard({
   const todayRecs = evRecords.filter((r) => isSameDay(r.timestamp, new Date()));
   const doneToday = todayRecs.length > 0;
 
-  const prevTodayCountRef = useRef(todayRecs.length);
+  let todayNumericSum = 0;
+  let todaySetCount = 0;
+  let hasTodaySets = false;
+  if (doneToday && primaryNum) {
+    for (const r of todayRecs) {
+      const recVal = extractNumericValue(r, primaryNum.id);
+      todayNumericSum += recVal;
+      const sets = extractNumberSets(r, primaryNum.id);
+      if (sets) {
+        hasTodaySets = true;
+        todaySetCount += sets.length;
+      } else if (primaryNum.trackSets && recVal > 0) {
+        todaySetCount += 1;
+      }
+    }
+    todayNumericSum = Number(todayNumericSum.toFixed(2));
+  }
+
+  const prevTodayProgressRef = useRef({
+    count: todayRecs.length,
+    sets: todaySetCount,
+  });
   const [burstSeq, setBurstSeq] = useState(0);
   const [celebrating, setCelebrating] = useState(false);
 
   useEffect(() => {
-    const prev = prevTodayCountRef.current;
-    prevTodayCountRef.current = todayRecs.length;
-    if (todayRecs.length > prev) {
+    const prev = prevTodayProgressRef.current;
+    prevTodayProgressRef.current = {
+      count: todayRecs.length,
+      sets: todaySetCount,
+    };
+    if (todayRecs.length > prev.count || todaySetCount > prev.sets) {
       let endTimer: number | undefined;
       const startTimer = window.setTimeout(() => {
         setBurstSeq((n) => n + 1);
@@ -100,17 +129,18 @@ function SortableEventCard({
         if (endTimer !== undefined) window.clearTimeout(endTimer);
       };
     }
-    if (todayRecs.length < prev) setCelebrating(false);
-  }, [todayRecs.length]);
+    if (todayRecs.length < prev.count) setCelebrating(false);
+  }, [todayRecs.length, todaySetCount]);
 
   let subtitle = '-';
   if (doneToday) {
     if (primaryNum) {
-      const sum = todayRecs.reduce(
-        (acc, r) => acc + extractNumericValue(r, primaryNum.id),
-        0,
-      );
-      subtitle = `今日 ${formatCleanNumber(sum)} ${primaryNum.unit}`;
+      const unitSuffix = primaryNum.unit ? ` ${primaryNum.unit}` : '';
+      if ((primaryNum.trackSets || hasTodaySets) && todaySetCount > 0) {
+        subtitle = `今日 ${todaySetCount}组 · ${formatCleanNumber(todayNumericSum)}${unitSuffix}`;
+      } else {
+        subtitle = `今日 ${formatCleanNumber(todayNumericSum)}${unitSuffix}`;
+      }
     } else {
       subtitle = `今日 ${todayRecs.length} 次`;
     }

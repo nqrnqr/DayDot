@@ -107,6 +107,7 @@ export function App() {
     open: boolean;
     event: EventItem | null;
     editingRecord?: EventRecord | null;
+    resumeRecord?: EventRecord | null;
     initialTimestamp?: number;
   }>({ open: false, event: null });
 
@@ -389,6 +390,34 @@ export function App() {
           ? '有待同步改动'
           : '云端已同步';
 
+  const openNewOrResumeRecordSheet = useCallback(
+    (event: EventItem, initialTimestamp?: number) => {
+      const hasTrackSets = event.fields.some(
+        (f) => f.type === 'number' && Boolean(f.trackSets),
+      );
+      const now = Date.now();
+      const targetIsToday =
+        initialTimestamp === undefined || isSameDay(initialTimestamp, now);
+
+      let resumeRecord: EventRecord | null = null;
+      if (hasTrackSets && targetIsToday) {
+        const todayEventRecords = records
+          .filter((r) => r.eventId === event.id && isSameDay(r.timestamp, now))
+          .sort((a, b) => b.timestamp - a.timestamp || b.updatedAt - a.updatedAt);
+        resumeRecord = todayEventRecords[0] ?? null;
+      }
+
+      setRecordSheetState({
+        open: true,
+        event,
+        editingRecord: null,
+        resumeRecord,
+        initialTimestamp,
+      });
+    },
+    [records],
+  );
+
   const handleQuickRecord = async (event: EventItem) => {
     const now = Date.now();
     const id = createId('rec');
@@ -585,18 +614,14 @@ export function App() {
                 setEventEditorState({ open: true, editingEvent: ev })
               }
               onAddRecord={(ev, initialTimestamp) =>
-                setRecordSheetState({
-                  open: true,
-                  event: ev,
-                  editingRecord: null,
-                  initialTimestamp,
-                })
+                openNewOrResumeRecordSheet(ev, initialTimestamp)
               }
               onEditRecord={(ev, rec) =>
                 setRecordSheetState({
                   open: true,
                   event: ev,
                   editingRecord: rec,
+                  resumeRecord: null,
                 })
               }
             />
@@ -610,13 +635,7 @@ export function App() {
                   isDark={isDark}
                   onSelectEvent={openEventDetail}
                   onQuickRecord={handleQuickRecord}
-                  onOpenRecordSheet={(ev) =>
-                    setRecordSheetState({
-                      open: true,
-                      event: ev,
-                      editingRecord: null,
-                    })
-                  }
+                  onOpenRecordSheet={(ev) => openNewOrResumeRecordSheet(ev)}
                   onCreateEvent={() =>
                     setEventEditorState({ open: true, editingEvent: null })
                   }
@@ -646,6 +665,7 @@ export function App() {
                       open: true,
                       event: ev,
                       editingRecord: rec,
+                      resumeRecord: null,
                     })
                   }
                 />
@@ -728,6 +748,7 @@ export function App() {
           open={recordSheetState.open}
           event={recordSheetState.event}
           editingRecord={recordSheetState.editingRecord}
+          resumeRecord={recordSheetState.resumeRecord}
           initialTimestamp={recordSheetState.initialTimestamp}
           isDark={isDark}
           onClose={() =>
